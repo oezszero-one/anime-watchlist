@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """
-ANIME LOG. 歷史年份新番自動抓取腳本 (支援 2008–2024 任意年份 · 自動簡轉繁)
+ANIME LOG. 歷史年份動漫自動抓取腳本 (v1.4 · 支援 2008–2024 任意年份 · 自動簡轉繁 + overrides.json 保護)
 從 AniList 季度 API 抓取指定年份的四季 TV/TV_SHORT/ONA 動畫（含日文名、英文名、封面、類型與 R18 標註），
 透過 Bangumi.tv 補齊中文譯名後，使用 OpenCC (s2twp) 轉為繁體中文（台灣慣用詞），
-輸出 data-YYYY.json 並自動更新 years-manifest.json。
+最後自動套用 overrides.json 手動校正表，輸出 data-YYYY.json 並更新 years-manifest.json。
 """
 
 import argparse
@@ -12,10 +12,17 @@ import glob
 import json
 import os
 import re
+import sys
 import time
 import urllib.error
 import urllib.parse
 import urllib.request
+
+SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
+if SCRIPT_DIR not in sys.path:
+    sys.path.insert(0, SCRIPT_DIR)
+
+from apply_overrides import apply_overrides_to_items, load_overrides
 
 try:
     from opencc import OpenCC
@@ -25,7 +32,7 @@ except ImportError:
 
 ANILIST_URL = "https://graphql.anilist.co"
 BGM_SEARCH_URL = "https://api.bgm.tv/search/subject/"
-USER_AGENT = "AnimeLogYearFetcher/1.3 (+https://oezszero-one.github.io/)"
+USER_AGENT = "AnimeLogYearFetcher/1.4 (+https://oezszero-one.github.io/)"
 
 SEASONS = [
     ("winter", "WINTER"),
@@ -212,10 +219,8 @@ def fetch_season_from_anilist(year: int, part: str, season_enum: str, with_zh: b
     return collected
 
 
-def convert_existing_historical_files(lo: int, hi: int):
-    """將已存在的歷史年份檔案（2024 年及以前）標題直接簡轉繁，不需重新抓取"""
-    if _cc is None:
-        return
+def convert_existing_historical_files(lo: int, hi: int, overrides: dict):
+    """將已存在的歷史年份檔案（2024 年及以前）標題簡轉繁並套用 overrides.json"""
     for year in range(hi, lo - 1, -1):
         if year >= 2025:
             continue
@@ -225,16 +230,18 @@ def convert_existing_historical_files(lo: int, hi: int):
         with open(path, "r", encoding="utf-8") as fp:
             items = json.load(fp)
         changed = 0
-        for item in items:
-            old_zh = item.get("titleZh") or ""
-            new_zh = to_trad_zh(old_zh)
-            if new_zh != old_zh:
-                item["titleZh"] = new_zh
-                changed += 1
-        if changed > 0:
+        if _cc is not None:
+            for item in items:
+                old_zh = item.get("titleZh") or ""
+                new_zh = to_trad_zh(old_zh)
+                if new_zh != old_zh:
+                    item["titleZh"] = new_zh
+                    changed += 1
+        ov_changed = apply_overrides_to_items(items, overrides)
+        if changed > 0 or ov_changed > 0:
             with open(path, "w", encoding="utf-8") as fp:
                 json.dump(items, fp, ensure_ascii=False, indent=2)
-            print(f"已將 {path} 內 {changed} 筆標題轉換為繁體中文。")
+            print(f"已更新 {path}（簡轉繁 {changed} 筆、套用覆寫表 {ov_changed} 筆）。")
 
 
 def rebuild_manifest():
@@ -259,7 +266,7 @@ def rebuild_manifest():
 
 
 def main():
-    parser = argparse.ArgumentParser(description="抓取指定年份範圍的日本新番清單")
+    parser = argparse.ArgumentParser(description="抓取指定年份範圍的日本動漫清單")
     parser.add_argument("--start-year", type=int, required=True)
     parser.add_argument("--end-year", type=int, required=True)
     parser.add_argument("--overwrite", action="store_true", help="是否覆蓋已存在的年份檔")
@@ -269,17 +276,17 @@ def main():
     if _cc is None:
         print("[警告] 未安裝 opencc-python-reimplemented，中文標題將維持原始字體。")
 
+    overrides = load_overrides()
     lo = min(args.start_year, args.end_year)
     hi = max(args.start_year, args.end_year)
 
-    # 先將範圍內已存在的歷史檔案轉成繁體中文
     if not args.overwrite:
-        convert_existing_historical_files(lo, hi)
+        convert_existing_historical_files(lo, hi, overrides)
 
     for year in range(hi, lo - 1, -1):
         out_file = f"data-{year}.json"
         if os.path.exists(out_file) and not args.overwrite:
-            print(f"略過重新抓取 {out_file}（已完成繁體檢查）")
+            print(f"略過重新抓取 {out_file}（已完成繁體與覆寫檢查）")
             continue
         year_items = []
         for part, season_enum in SEASONS:
@@ -287,9 +294,10 @@ def main():
             season_items = fetch_season_from_anilist(year, part, season_enum, with_zh=not args.no_zh)
             print(f"  -> {year} {part} 取得 {len(season_items)} 部")
             year_items.extend(season_items)
+        ov_applied = apply_overrides_to_items(year_items, overrides)
         with open(out_file, "w", encoding="utf-8") as fp:
             json.dump(year_items, fp, ensure_ascii=False, indent=2)
-        print(f"已儲存 {out_file}（共 {len(year_items)} 部）")
+        print(f"已儲存 {out_file}（共 {len(year_items)} 部，套用覆寫 {ov_applied} 筆）")
 
     rebuild_manifest()
 
