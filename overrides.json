@@ -1,0 +1,10 @@
+{
+  "_comment": "ANIME LOG. 手動校正覆寫表：在 items 內以作品 id 為鍵（可從網站 🚩 一鍵回報看到 [id]），填入要鎖定的欄位（titleZh、titleJp、titleEn、coverUrl、genres、sourceUrl）。鍵名以 _ 開頭的範例項目會自動略過，執行任何資料腳本都會自動套用並保護這些修正。",
+  "items": {
+    "_example_2026-winter-001": {
+      "_note": "範例格式（以 _ 開頭不會生效；實際修正請改為真實作品 id，只需填寫要覆蓋的欄位）",
+      "titleZh": "台灣正式譯名範例",
+      "coverUrl": "https://s4.anilist.co/file/anilistcdn/media/anime/cover/medium/example.jpg"
+    }
+  }
+}
