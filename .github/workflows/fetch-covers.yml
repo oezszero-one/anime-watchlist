@@ -2,6 +2,15 @@ name: 自動補齊封面與英文片名 (Fetch Covers & EN Titles)
 
 on:
   workflow_dispatch:
+    inputs:
+      start_year:
+        description: "起始年份（留空表示掃描全部年份，例如 2025）"
+        required: false
+        default: ""
+      end_year:
+        description: "結束年份（留空表示掃描全部年份，例如 2026）"
+        required: false
+        default: ""
 
 permissions:
   contents: write
@@ -19,7 +28,15 @@ jobs:
           python-version: "3.11"
 
       - name: Fetch missing cover URLs and English titles
-        run: python3 scripts/fetch_covers.py
+        run: |
+          ARGS=""
+          if [ -n "${{ inputs.start_year }}" ]; then
+            ARGS="$ARGS --start-year ${{ inputs.start_year }}"
+          fi
+          if [ -n "${{ inputs.end_year }}" ]; then
+            ARGS="$ARGS --end-year ${{ inputs.end_year }}"
+          fi
+          python3 scripts/fetch_covers.py $ARGS
 
       - name: Commit updated JSON files
         run: |

@@ -1,0 +1,57 @@
+name: 資料校正：台灣譯名比對與覆寫表 (TW Titles & Overrides)
+
+on:
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: "執行模式（dry_run=僅產出差異報告 / apply=自動套用安全項目+覆寫表 / overrides_only=僅套用 overrides.json）"
+        type: choice
+        required: true
+        default: "dry_run"
+        options:
+          - dry_run
+          - apply
+          - overrides_only
+      start_year:
+        description: "起始年份（dry_run / apply 用，建議每次 3～5 年，例如 2020）"
+        required: false
+        default: "2020"
+      end_year:
+        description: "結束年份（dry_run / apply 用，例如 2024）"
+        required: false
+        default: "2024"
+
+permissions:
+  contents: write
+
+jobs:
+  fix-titles-tw:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Run Taiwan title check / apply overrides
+        run: |
+          python3 scripts/fix_titles_tw.py \
+            --mode "${{ inputs.mode }}" \
+            --start-year "${{ inputs.start_year || '2020' }}" \
+            --end-year "${{ inputs.end_year || '2024' }}" \
+            --report "reports/tw-title-diff.md"
+
+      - name: Commit report and updated data
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add data-*.json reports/tw-title-diff.md 2>/dev/null || true
+          if git diff --cached --quiet; then
+            echo "No updates to commit."
+          else
+            git commit -m "chore: data maintenance (${{ inputs.mode }} ${{ inputs.start_year }}-${{ inputs.end_year }})"
+            git push
+          fi
