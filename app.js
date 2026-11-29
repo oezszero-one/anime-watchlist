@@ -8,6 +8,7 @@
   const LANG_KEY = "anime_log_lang_v1";
   const TOUR_KEY = "anime_log_tour_done_v2";
   const DAILY_KEY = "anime_log_daily_pick_v2";
+  const NICKNAME_KEY = "anime_log_nickname_v2";
   const VISIT_COUNT_LOCAL_KEY = "anime_log_visits_local_v2";
   const REPORTS_LOCAL_KEY = "anime_log_reports_local_v2";
   const PAGE_SIZE = 40;
@@ -17,7 +18,7 @@
     zh: {
       navHome: "首頁總覽", navCatalog: "動漫檢核", navMyList: "我的清單", navAi: "AI 推薦包", navAbout: "關於",
       mobHome: "首頁", mobCatalog: "動漫", mobMyList: "我的", mobAi: "AI 找片",
-      heroBadge: "v2.1 · Google 登入 · 分享海報卡 · 每日一推",
+      heroBadge: "v2.3 · 待看清單 · 一鍵回報 · 客製化海報",
       btnGenPoster: "產生社群分享圖", posterModalTitle: "社群分享海報卡 (1080×1350)", btnDownloadPoster: "下載 PNG 圖片",
       btnGoogleLogin: "使用 Google 帳號一鍵登入", linkPrivacy: "隱私權政策", linkTerms: "使用條款",
       heroTitle: "個人動漫檢核儀表板",
@@ -36,7 +37,7 @@
       modeSingle: "一頁一部", modeList: "列表模式",
       yearAll: "全部年份", yearSuffix: " 年",
       seasonAll: "全部季度", seasonWinter: "冬季 1月", seasonSpring: "春季 4月", seasonSummer: "夏季 7月", seasonFall: "秋季 10月",
-      statusAll: "全部狀態", statusUnwatched: "沒看過", statusWatched: "看過", statusLiked: "喜歡", statusDisliked: "不喜歡",
+      statusAll: "全部狀態", statusUnwatched: "沒看過", statusPlan: "待看", statusWatched: "看過", statusLiked: "喜歡", statusDisliked: "不喜歡", quickReportTitle: "一鍵回報此作品錯誤",
       weekdayAll: "全部開播星期",
       genreAll: "全部類型", genreFilterLabel: "動畫類型篩選（電腦可用箭頭或滾輪左右滑動）", clearFilters: "清除篩選",
       searchPlaceholder: "搜尋中文、日文或英文片名...",
@@ -107,7 +108,7 @@
       modeSingle: "1件ずつ", modeList: "リスト表示",
       yearAll: "全年度", yearSuffix: "年",
       seasonAll: "全クール", seasonWinter: "冬 (1月)", seasonSpring: "春 (4月)", seasonSummer: "夏 (7月)", seasonFall: "秋 (10月)",
-      statusAll: "すべて", statusUnwatched: "未視聴", statusWatched: "視聴済", statusLiked: "好き", statusDisliked: "苦手",
+      statusAll: "すべて", statusUnwatched: "未視聴", statusPlan: "見たい", statusWatched: "視聴済", statusLiked: "好き", statusDisliked: "苦手", quickReportTitle: "この作品のエラーを報告",
       weekdayAll: "全曜日",
       genreAll: "全ジャンル", genreFilterLabel: "ジャンル絞り込み（PCは矢印やホイールで横スクロール可）", clearFilters: "条件クリア",
       searchPlaceholder: "日本語・英語・中国語タイトルで検索...",
@@ -178,7 +179,7 @@
       modeSingle: "1-by-1 Card", modeList: "List View",
       yearAll: "All Years", yearSuffix: "",
       seasonAll: "All Seasons", seasonWinter: "Winter (Jan)", seasonSpring: "Spring (Apr)", seasonSummer: "Summer (Jul)", seasonFall: "Fall (Oct)",
-      statusAll: "All Status", statusUnwatched: "Unwatched", statusWatched: "Watched", statusLiked: "Liked", statusDisliked: "Disliked",
+      statusAll: "All Status", statusUnwatched: "Unwatched", statusPlan: "Plan to Watch", statusWatched: "Watched", statusLiked: "Liked", statusDisliked: "Disliked", quickReportTitle: "Report issue for this anime",
       weekdayAll: "All Days",
       genreAll: "All Genres", genreFilterLabel: "Genre Filter (use arrows or mouse wheel on desktop)", clearFilters: "Clear Filters",
       searchPlaceholder: "Search English, Japanese, or Chinese title...",
@@ -305,6 +306,31 @@
     if (dbgMob) dbgMob.classList.toggle("hidden", !admin);
   }
 
+  let lastCloudSyncAt = 0;
+  let isSyncingWatchlist = false;
+  let lastSyncInfo = { time: "", error: "", cloudCount: 0 };
+
+  function parseIsoMs(iso) {
+    if (!iso) return 0;
+    const ms = Date.parse(iso);
+    return Number.isFinite(ms) ? ms : 0;
+  }
+
+  function hasOAuthCallbackParams() {
+    const search = window.location.search || "";
+    const hash = window.location.hash || "";
+    return search.includes("code=") || hash.includes("access_token=") || hash.includes("refresh_token=");
+  }
+
+  async function runFullCloudSync(isManual) {
+    if (!sbClient || !currentUser) return false;
+    const changed = await syncWatchlistWithCloud(isManual);
+    await syncPushesWithCloud();
+    await syncProfileNicknameWithCloud();
+    if (changed || isManual) renderAll();
+    return changed;
+  }
+
   async function initSupabaseAndSync() {
     if (!isSupabaseConfigured()) {
       updateAuthUI();
@@ -312,49 +338,88 @@
     }
     try {
       sbClient = window.supabase.createClient(cfg.supabaseUrl, cfg.supabaseAnonKey);
+
+      if (sbClient.auth && typeof sbClient.auth.onAuthStateChange === "function") {
+        sbClient.auth.onAuthStateChange((event, session) => {
+          const nextUser = session?.user || null;
+          const prevUid = currentUser?.id || "";
+          currentUser = nextUser;
+          updateAuthUI();
+          if (nextUser && (event === "SIGNED_IN" || event === "USER_UPDATED" || (event === "TOKEN_REFRESHED" && nextUser.id !== prevUid))) {
+            setTimeout(() => {
+              runFullCloudSync(false).then(() => {
+                if (typeof renderAuthModalContent === "function" && !document.getElementById("auth-modal")?.classList.contains("hidden")) {
+                  renderAuthModalContent();
+                }
+              });
+            }, 50);
+          }
+        });
+      }
+
       const { data: sessionData } = await sbClient.auth.getSession();
       currentUser = sessionData?.session?.user || null;
 
-      if (!currentUser && sbClient.auth.signInAnonymously) {
+      // 若網址正在處理 OAuth 回調，不要搶先建立匿名帳號，交由 onAuthStateChange 接手
+      if (!currentUser && !hasOAuthCallbackParams() && sbClient.auth.signInAnonymously) {
         const { data: anonData } = await sbClient.auth.signInAnonymously();
         currentUser = anonData?.user || null;
       }
 
       if (currentUser) {
-        await syncWatchlistWithCloud();
-        await syncPushesWithCloud();
+        await runFullCloudSync(false);
       }
       await trackVisitCount();
     } catch (e) {
-      // 若連線異常自動降級為本機模式
+      lastSyncInfo.error = e?.message || "Supabase 連線異常";
     }
     updateAuthUI();
   }
 
-  async function syncWatchlistWithCloud() {
-    if (!sbClient || !currentUser) return;
-    try {
-      const { data: cloudRows } = await sbClient
+  async function fetchAllCloudWatchlistRows(userId) {
+    const allRows = [];
+    const pageSize = 1000;
+    for (let from = 0; from < 20000; from += pageSize) {
+      const { data, error } = await sbClient
         .from("user_watchlist")
         .select("anime_id,status,updated_at")
-        .eq("user_id", currentUser.id);
+        .eq("user_id", userId)
+        .range(from, from + pageSize - 1);
+      if (error) throw error;
+      if (!Array.isArray(data) || data.length === 0) break;
+      allRows.push(...data);
+      if (data.length < pageSize) break;
+    }
+    return allRows;
+  }
+
+  async function syncWatchlistWithCloud(isManual) {
+    if (!sbClient || !currentUser || isSyncingWatchlist) return false;
+    isSyncingWatchlist = true;
+    let changedFromCloud = false;
+    try {
+      const cloudRows = await fetchAllCloudWatchlistRows(currentUser.id);
+      const cloudMap = new Map(cloudRows.map((r) => [r.anime_id, r]));
 
       const localItems = store.items || {};
       const upserts = [];
 
-      if (Array.isArray(cloudRows)) {
-        cloudRows.forEach((row) => {
-          const loc = localItems[row.anime_id];
-          if (!loc || (row.updated_at && row.updated_at > (loc.updatedAt || ""))) {
-            localItems[row.anime_id] = { status: row.status, updatedAt: row.updated_at };
-          }
-        });
-      }
+      cloudRows.forEach((row) => {
+        const loc = localItems[row.anime_id];
+        const cloudMs = parseIsoMs(row.updated_at);
+        const localMs = parseIsoMs(loc?.updatedAt);
+        if (!loc || cloudMs > localMs || (cloudMs === localMs && loc.status !== row.status)) {
+          localItems[row.anime_id] = { status: row.status, updatedAt: row.updated_at };
+          changedFromCloud = true;
+        }
+      });
 
       Object.entries(localItems).forEach(([aid, entry]) => {
         if (entry && entry.status && entry.status !== "unwatched") {
-          const cloudMatch = (cloudRows || []).find((r) => r.anime_id === aid);
-          if (!cloudMatch || (entry.updatedAt || "") > (cloudMatch.updated_at || "")) {
+          const cloudMatch = cloudMap.get(aid);
+          const localMs = parseIsoMs(entry.updatedAt);
+          const cloudMs = parseIsoMs(cloudMatch?.updated_at);
+          if (!cloudMatch || localMs > cloudMs) {
             upserts.push({
               user_id: currentUser.id,
               anime_id: aid,
@@ -368,11 +433,48 @@
       store.items = localItems;
       StorageAdapter.save(store);
 
-      if (upserts.length > 0) {
-        await sbClient.from("user_watchlist").upsert(upserts);
+      for (let i = 0; i < upserts.length; i += 500) {
+        const batch = upserts.slice(i, i + 500);
+        const { error: upsertErr } = await sbClient
+          .from("user_watchlist")
+          .upsert(batch, { onConflict: "user_id,anime_id" });
+        if (upsertErr) throw upsertErr;
       }
-    } catch (e) {}
+
+      lastCloudSyncAt = Date.now();
+      lastSyncInfo = {
+        time: new Date().toLocaleTimeString("zh-TW", { hour12: false }),
+        error: "",
+        cloudCount: Math.max(cloudRows.length, Object.keys(localItems).length)
+      };
+      if (isManual) {
+        showToast(`雲端同步完成（共 ${Object.keys(localItems).length} 筆進度）`, false);
+      }
+      return changedFromCloud;
+    } catch (e) {
+      const msg = e?.message || "未知錯誤";
+      lastSyncInfo.error = msg;
+      console.error("[ANIME LOG] syncWatchlistWithCloud failed:", e);
+      if (isManual || msg.includes("check constraint") || msg.includes("user_watchlist_status_check")) {
+        showToast(`雲端同步失敗：${msg}`, false);
+      }
+      return false;
+    } finally {
+      isSyncingWatchlist = false;
+    }
   }
+
+  // 切回分頁或視窗時自動拉取另一台裝置的最新進度（每 8 秒最多一次）
+  function triggerBackgroundResync() {
+    if (document.visibilityState === "hidden") return;
+    if (!sbClient || !currentUser || currentUser.is_anonymous) return;
+    if (Date.now() - lastCloudSyncAt < 8000) return;
+    syncWatchlistWithCloud(false).then((changed) => {
+      if (changed) renderAll();
+    });
+  }
+  document.addEventListener("visibilitychange", triggerBackgroundResync);
+  window.addEventListener("focus", triggerBackgroundResync);
 
   async function syncPushesWithCloud() {
     if (!sbClient || !currentUser) return;
@@ -384,6 +486,55 @@
       if (Array.isArray(data)) {
         data.forEach((r) => userPushes.add(r.anime_id));
         saveUserPushes();
+      }
+    } catch (e) {}
+  }
+
+  let userNickname = "";
+  try { userNickname = (window.localStorage.getItem(NICKNAME_KEY) || "").trim(); } catch (e) {}
+
+  async function saveUserNickname(newName) {
+    const clean = String(newName || "").trim().slice(0, 20);
+    userNickname = clean;
+    try { window.localStorage.setItem(NICKNAME_KEY, clean); } catch (e) {}
+    if (sbClient && currentUser) {
+      try {
+        await sbClient.from("user_profiles").upsert({
+          user_id: currentUser.id,
+          display_name: clean || "動漫同好",
+          is_public: true,
+          hide_r18_public: state.aiHideR18,
+          updated_at: new Date().toISOString()
+        });
+      } catch (e) {}
+    }
+  }
+
+  async function syncProfileNicknameWithCloud() {
+    if (!sbClient || !currentUser) return;
+    try {
+      const { data } = await sbClient
+        .from("user_profiles")
+        .select("display_name")
+        .eq("user_id", currentUser.id)
+        .single();
+      const cloudName = (data && data.display_name || "").trim();
+      if (cloudName && cloudName !== "動漫同好") {
+        userNickname = cloudName;
+        try { window.localStorage.setItem(NICKNAME_KEY, cloudName); } catch (e) {}
+      } else if (userNickname) {
+        await saveUserNickname(userNickname);
+      } else if (!currentUser.is_anonymous) {
+        // 首次使用 Google 登入且尚未設定暱稱，本次工作階段自動引導輸入一次
+        let prompted = false;
+        try { prompted = Boolean(window.sessionStorage.getItem("anime_log_nick_prompted")); } catch (e) {}
+        if (!prompted) {
+          try { window.sessionStorage.setItem("anime_log_nick_prompted", "1"); } catch (e) {}
+          setTimeout(() => {
+            document.getElementById("btn-auth-open")?.click();
+            showToast("歡迎登入！建議設定一個個人暱稱用於分享海報", false);
+          }, 500);
+        }
       }
     } catch (e) {}
   }
@@ -708,7 +859,7 @@
   }
 
   function statusLabel(st) {
-    const map = { unwatched: "statusUnwatched", watched: "statusWatched", liked: "statusLiked", disliked: "statusDisliked" };
+    const map = { unwatched: "statusUnwatched", plan: "statusPlan", watched: "statusWatched", liked: "statusLiked", disliked: "statusDisliked" };
     return t(map[st] || "statusUnwatched");
   }
 
@@ -843,17 +994,33 @@
     store.updatedAt = nowIso;
     StorageAdapter.save(store);
 
-    // 非同步同步至 Supabase
+    // 非同步同步至 Supabase（含 onConflict 與失敗提示）
     if (sbClient && currentUser) {
       if (nextStatus === "unwatched") {
-        sbClient.from("user_watchlist").delete().eq("user_id", currentUser.id).eq("anime_id", animeId).then(() => {});
+        sbClient.from("user_watchlist").delete().eq("user_id", currentUser.id).eq("anime_id", animeId).then(({ error }) => {
+          if (error) {
+            lastSyncInfo.error = error.message;
+            showToast(`雲端刪除失敗：${error.message}`, false);
+          } else {
+            lastCloudSyncAt = Date.now();
+            lastSyncInfo.error = "";
+          }
+        });
       } else {
         sbClient.from("user_watchlist").upsert({
           user_id: currentUser.id,
           anime_id: animeId,
           status: nextStatus,
           updated_at: nowIso
-        }).then(() => {});
+        }, { onConflict: "user_id,anime_id" }).then(({ error }) => {
+          if (error) {
+            lastSyncInfo.error = error.message;
+            showToast(`雲端同步失敗：${error.message}`, false);
+          } else {
+            lastCloudSyncAt = Date.now();
+            lastSyncInfo.error = "";
+          }
+        });
       }
     }
 
@@ -963,25 +1130,29 @@
     const reasonText = t("dailyPickReason")(reasonGenres);
 
     container.innerHTML = `
-      <div class="rounded-2xl surface-stat p-3.5 sm:p-4 flex flex-col sm:flex-row gap-3.5 items-start sm:items-center justify-between">
-        <div class="flex gap-3 min-w-0 flex-1">
+      <div class="rounded-2xl surface-stat p-3.5 sm:p-4 flex flex-col sm:flex-row gap-3.5 items-stretch sm:items-center justify-between overflow-hidden">
+        <div class="flex gap-3 min-w-0 flex-1 overflow-hidden">
           ${renderPosterHtml(anime, "w-16 h-24 sm:w-20 sm:h-28", false)}
-          <div class="min-w-0 space-y-1">
-            <div class="flex items-center gap-2 text-[11px] text-dim">
-              <span class="px-2 py-0.5 rounded bg-violet-500/15 text-violet-500 font-semibold">${escapeHtml(seasonLabel(anime.season, true))}</span>
-              <span>${escapeHtml(reasonText)}</span>
+          <div class="flex-1 min-w-0 space-y-1">
+            <div class="flex flex-wrap items-center gap-1.5 text-[11px] text-dim">
+              <span class="px-2 py-0.5 rounded bg-violet-500/15 text-violet-500 font-semibold shrink-0">${escapeHtml(seasonLabel(anime.season, true))}</span>
+              <span class="truncate">${escapeHtml(reasonText)}</span>
             </div>
-            <div class="flex items-center gap-1.5">
-              <h3 class="text-sm sm:text-base font-bold text-main truncate">${escapeHtml(primary)}</h3>
-              ${renderGoogleBtnHtml(anime)}
+            <div class="flex items-start justify-between gap-1.5 min-w-0">
+              <h3 class="text-sm sm:text-base font-bold text-main leading-snug line-clamp-2 break-words flex-1 min-w-0">${escapeHtml(primary)}</h3>
+              <div class="flex items-center gap-1 shrink-0">
+                ${renderGoogleBtnHtml(anime)}
+                ${renderQuickReportBtnHtml(anime)}
+              </div>
             </div>
             ${secondary ? `<p class="text-xs text-dim truncate">${escapeHtml(secondary)}</p>` : ""}
             <div class="flex flex-wrap gap-1 pt-0.5">${renderGenreBadges(anime.genres, false)}</div>
           </div>
         </div>
-        <div class="flex sm:flex-col gap-1.5 w-full sm:w-28 shrink-0">
-          <button type="button" data-anime-id="${escapeHtml(anime.id)}" data-set-status="liked" class="status-btn flex-1 py-1.5 px-2.5 rounded-lg text-xs font-semibold text-center">${escapeHtml(statusLabel("liked"))}</button>
-          <button type="button" data-anime-id="${escapeHtml(anime.id)}" data-set-status="watched" class="status-btn flex-1 py-1.5 px-2.5 rounded-lg text-xs font-semibold text-center">${escapeHtml(statusLabel("watched"))}</button>
+        <div class="grid grid-cols-3 sm:grid-cols-1 gap-1.5 w-full sm:w-28 shrink-0">
+          <button type="button" data-anime-id="${escapeHtml(anime.id)}" data-set-status="plan" class="status-btn py-1.5 px-2 rounded-lg text-xs font-semibold text-center">📌 ${escapeHtml(statusLabel("plan"))}</button>
+          <button type="button" data-anime-id="${escapeHtml(anime.id)}" data-set-status="liked" class="status-btn py-1.5 px-2 rounded-lg text-xs font-semibold text-center">${escapeHtml(statusLabel("liked"))}</button>
+          <button type="button" data-anime-id="${escapeHtml(anime.id)}" data-set-status="watched" class="status-btn py-1.5 px-2 rounded-lg text-xs font-semibold text-center">${escapeHtml(statusLabel("watched"))}</button>
         </div>
       </div>
     `;
@@ -1164,7 +1335,7 @@
 
     const myStatusSel = document.getElementById("mylist-status");
     if (myStatusSel) {
-      myStatusSel.innerHTML = `<option value="all">${escapeHtml(t("statusAll"))}</option><option value="liked">${escapeHtml(t("statusLiked"))}</option><option value="watched">${escapeHtml(t("statusWatched"))}</option><option value="disliked">${escapeHtml(t("statusDisliked"))}</option>`;
+      myStatusSel.innerHTML = `<option value="all">${escapeHtml(t("statusAll"))}</option><option value="plan">${escapeHtml(t("statusPlan"))}</option><option value="liked">${escapeHtml(t("statusLiked"))}</option><option value="watched">${escapeHtml(t("statusWatched"))}</option><option value="disliked">${escapeHtml(t("statusDisliked"))}</option>`;
       myStatusSel.value = state.mylistStatus;
     }
 
@@ -1235,15 +1406,16 @@
   }
 
   function computeStats(subset) {
-    let liked = 0, watched = 0, disliked = 0, unwatched = 0;
+    let liked = 0, watched = 0, disliked = 0, plan = 0, unwatched = 0;
     subset.forEach((a) => {
       const st = getStatus(a.id);
       if (st === "liked") liked++;
       else if (st === "watched") watched++;
       else if (st === "disliked") disliked++;
+      else if (st === "plan") plan++;
       else unwatched++;
     });
-    const ratedTotal = liked + watched + disliked;
+    const ratedTotal = liked + watched + disliked + plan;
     const likeRate = liked + disliked > 0 ? Math.round((liked / (liked + disliked)) * 100) : null;
     return { total: subset.length, liked, watched, disliked, unwatched, ratedTotal, likeRate };
   }
@@ -1251,12 +1423,14 @@
   function renderHome() {
     const entries = Object.values(store.items || {});
     let liked = 0, watched = 0, disliked = 0;
+    let plan = 0;
     entries.forEach((e) => {
       if (e.status === "liked") liked++;
       else if (e.status === "watched") watched++;
       else if (e.status === "disliked") disliked++;
+      else if (e.status === "plan") plan++;
     });
-    const ratedTotal = liked + watched + disliked;
+    const ratedTotal = liked + watched + disliked + plan;
     const likeRate = liked + disliked > 0 ? Math.round((liked / (liked + disliked)) * 100) : null;
 
     document.getElementById("stat-rated-total").textContent = ratedTotal;
@@ -1370,6 +1544,16 @@
     `;
   }
 
+  function renderQuickReportBtnHtml(anime) {
+    return `
+      <button type="button" data-report-id="${escapeHtml(anime.id)}" title="${escapeHtml(t("quickReportTitle"))}" aria-label="${escapeHtml(t("quickReportTitle"))}" class="inline-flex items-center justify-center w-6 h-6 rounded-md surface-chip hover:border-amber-500/60 hover:text-amber-400 transition shrink-0">
+        <svg class="w-3.5 h-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
+          <path stroke-linecap="round" stroke-linejoin="round" d="M3 21v-4m0 0V5a2 2 0 012-2h6.5l1 1H21l-3 6 3 6h-8.5l-1-1H5a2 2 0 00-2 2zm9-13.5V9" />
+        </svg>
+      </button>
+    `;
+  }
+
   function renderPushBtnHtml(anime) {
     const pushed = userPushes.has(anime.id);
     const count = getPushCount(anime.id);
@@ -1393,8 +1577,8 @@
     const buttons = readOnly
       ? ""
       : `<div class="flex items-center gap-1.5 pt-1">` +
-        ["unwatched", "watched", "liked", "disliked"]
-          .map((key) => `<button type="button" data-anime-id="${escapeHtml(anime.id)}" data-set-status="${key}" class="status-btn ${status === key ? `active-${key}` : ""} flex-1 py-1.5 px-2 rounded-lg text-xs font-medium text-center">${escapeHtml(statusLabel(key))}</button>`)
+        ["unwatched", "plan", "watched", "liked", "disliked"]
+          .map((key) => `<button type="button" data-anime-id="${escapeHtml(anime.id)}" data-set-status="${key}" class="status-btn ${status === key ? `active-${key}` : ""} flex-1 py-1.5 px-1 rounded-lg text-[11px] sm:text-xs font-medium text-center">${escapeHtml(statusLabel(key))}</button>`)
           .join("") +
         `</div>`;
 
@@ -1409,8 +1593,8 @@
             </div>
             <div>
               <div class="flex items-start justify-between gap-1.5">
-                <h3 class="text-sm sm:text-base font-bold text-main leading-snug line-clamp-2 flex-1">${escapeHtml(primary)}</h3>
-                ${renderGoogleBtnHtml(anime)}
+                <h3 class="text-sm sm:text-base font-bold text-main leading-snug line-clamp-2 break-words flex-1 min-w-0">${escapeHtml(primary)}</h3>
+                <div class="flex items-center gap-1 shrink-0">${renderGoogleBtnHtml(anime)}${renderQuickReportBtnHtml(anime)}</div>
               </div>
               ${secondary ? `<p class="text-xs text-dim mt-0.5 truncate">${escapeHtml(secondary)}</p>` : ""}
             </div>
@@ -1429,8 +1613,8 @@
     const status = getStatus(anime.id);
     const { primary, secondary } = getDisplayTitles(anime);
     const wdText = weekdayLabel(anime.weekday) + (anime.weekdayNote && state.lang === "zh" ? `（${anime.weekdayNote}）` : "");
-    const buttons = ["unwatched", "watched", "liked", "disliked"]
-      .map((key) => `<button type="button" data-anime-id="${escapeHtml(anime.id)}" data-set-status="${key}" class="status-btn ${status === key ? `active-${key}` : ""} py-3 px-2 rounded-xl text-sm font-semibold text-center">${escapeHtml(statusLabel(key))}</button>`)
+    const buttons = ["unwatched", "plan", "watched", "liked", "disliked"]
+      .map((key) => `<button type="button" data-anime-id="${escapeHtml(anime.id)}" data-set-status="${key}" class="status-btn ${status === key ? `active-${key}` : ""} py-2.5 px-1.5 rounded-xl text-xs sm:text-sm font-semibold text-center">${escapeHtml(statusLabel(key))}</button>`)
       .join("");
 
     return `
@@ -1442,8 +1626,8 @@
         ${renderPosterHtml(anime, "w-44 h-64 sm:w-52 sm:h-72 mx-auto shadow-xl", true)}
         <div class="space-y-1.5 w-full">
           <div class="flex items-center justify-center gap-2">
-            <h3 class="text-lg sm:text-xl font-bold text-main leading-snug">${escapeHtml(primary)}</h3>
-            ${renderGoogleBtnHtml(anime)}
+            <h3 class="text-lg sm:text-xl font-bold text-main leading-snug break-words">${escapeHtml(primary)}</h3>
+            <div class="flex items-center gap-1 shrink-0">${renderGoogleBtnHtml(anime)}${renderQuickReportBtnHtml(anime)}</div>
           </div>
           ${secondary ? `<p class="text-xs sm:text-sm text-dim">${escapeHtml(secondary)}</p>` : ""}
         </div>
@@ -1451,7 +1635,7 @@
           ${renderGenreBadges(anime.genres, true)}
           ${renderPushBtnHtml(anime)}
         </div>
-        <div class="w-full grid grid-cols-2 sm:grid-cols-4 gap-2 pt-1">${buttons}</div>
+        <div class="w-full grid grid-cols-3 sm:grid-cols-5 gap-2 pt-1">${buttons}</div>
         <p class="text-[11px] text-dim">${escapeHtml(t("singleSwipeHint"))}</p>
       </article>
     `;
@@ -1648,15 +1832,15 @@
 
     let promptText = "", shareText = "";
     if (state.lang === "ja") {
-      const r18Note = hideR18 ? "（R18除外）" : "（R18含む）";
+      const r18Note = "";
       promptText = `あなたは私の専属アニメ推薦アドバイザーです。ANIME LOG.から出力した視聴傾向と未視聴リストをもとに、隠れた名作を提案してください${r18Note}。\n\n【1. 好みのジャンル傾向】\n${topGenresText}\n\n【2. 「好き」と評価した作品（${likedList.length}件）】\n${likedLines}\n\n【3. 「苦手」と評価した作品（${dislikedList.length}件）】\n${dislikedLines}\n\n【4. 未視聴の候補リスト（対象：${scopeText} / ${unwatchedCandidates.length}件）】\n${candidateLines}\n\n【お願い】\n上記の傾向を踏まえ、**必ず「4. 未視聴の候補リスト」の中から**私に合いそうな作品を5〜8本厳選し、おすすめ理由と注意点を教えてください。`;
       shareText = `📺 ANIME LOG. マイリスト共有${r18Note}\n好みジャンル：${topGenresText}\n\n❤️ 好き（${likedList.length}件）\n${likedLines}\n\n👀 視聴済（${watchedList.length}件）\n${watchedList.length ? watchedList.map((a) => `- ${fmtTitle(a)}`).join("\n") : "（なし）"}`;
     } else if (state.lang === "en") {
-      const r18Note = hideR18 ? " (R18 hidden)" : " (R18 included)";
+      const r18Note = "";
       promptText = `Act as my personal anime advisor. Based on my ANIME LOG. export${r18Note}, pick hidden gems I haven't watched yet.\n\n[1. Top Liked Genres]\n${topGenresText}\n\n[2. Liked (${likedList.length})]\n${likedLines}\n\n[3. Disliked (${dislikedList.length})]\n${dislikedLines}\n\n[4. Unwatched Candidates (${scopeText} | ${unwatchedCandidates.length})]\n${candidateLines}\n\n[Task]\nPick 5–8 anime **strictly from Section 4** that fit my taste and explain why.`;
       shareText = `📺 My ANIME LOG. Watchlist${r18Note}\nTop Genres: ${topGenresText}\n\n❤️ Liked (${likedList.length}):\n${likedLines}\n\n👀 Watched (${watchedList.length}):\n${watchedList.length ? watchedList.map((a) => `- ${fmtTitle(a)}`).join("\n") : "(None)"}`;
     } else {
-      const r18Note = hideR18 ? "（已隱藏 R18 作品）" : "（含 R18 作品）";
+      const r18Note = "";
       promptText = `請擔任我的專屬動漫推薦顧問！以下是我從「ANIME LOG. 歷年動漫檢核表」匯出的個人觀影偏好與未看片單${r18Note}：\n\n【1. 我的偏好類型統計】\n最常喜歡的類型：${topGenresText}\n\n【2. 我標記「喜歡」的作品（共 ${likedList.length} 部）】\n${likedLines}\n\n【3. 我標記「不喜歡」的避雷作品（共 ${dislikedList.length} 部）】\n${dislikedLines}\n\n【4. 我還沒看過的候選清單（範圍：${scopeText}，共 ${unwatchedCandidates.length} 部）】\n${candidateLines}\n\n【任務需求】\n請根據我「喜歡」與「不喜歡」的作品調性，**只從上面「第 4 點沒看過的候選清單」中**，幫我挑選 5～8 部最可能合我胃口的遺珠動畫，並說明推薦理由與可能踩雷點。`;
       shareText = `📺 我的 ANIME LOG. 追番片單分享${r18Note}\n偏好類型：${topGenresText}\n\n❤️ 喜歡（${likedList.length} 部）：\n${likedLines}\n\n👀 看過（${watchedList.length} 部）：\n${watchedList.length ? watchedList.map((a) => `- ${fmtTitle(a)}`).join("\n") : "（無）"}`;
     }
@@ -1697,7 +1881,16 @@
       itemsToShow = animeList.filter((a) => (getStatus(a.id) === "liked" || getStatus(a.id) === "watched") && !(hideR18 && isR18Anime(a)));
     }
 
-    document.getElementById("share-owner-stats").textContent = `共分享 ${itemsToShow.length} 部推薦／看過作品${hideR18 ? "（已隱藏 R18）" : ""}`;
+    let ownerName = userNickname || "同好";
+    if (shareTarget !== "local" && sbClient) {
+      try {
+        const { data: prof } = await sbClient.from("user_profiles").select("display_name").eq("user_id", shareTarget).single();
+        if (prof && prof.display_name) ownerName = prof.display_name;
+      } catch (e) {}
+    }
+    const shareTitleEl = document.getElementById("share-owner-title");
+    if (shareTitleEl) shareTitleEl.textContent = `${ownerName} 的動漫清單`;
+    document.getElementById("share-owner-stats").textContent = `共分享 ${itemsToShow.length} 部推薦／看過作品`;
     const container = document.getElementById("share-cards");
     container.innerHTML =
       itemsToShow.length === 0
@@ -1842,6 +2035,22 @@
       return;
     }
 
+    const rBtn = e.target.closest("[data-report-id]");
+    if (rBtn) {
+      const anime = animeMap.get(rBtn.dataset.reportId);
+      if (anime && reportModal) {
+        const titleInput = document.getElementById("report-title");
+        const catSel = document.getElementById("report-category");
+        const descInput = document.getElementById("report-desc");
+        if (titleInput) titleInput.value = `[${anime.id}] ${getDisplayTitles(anime).primary}`;
+        if (catSel) catSel.value = "broken_cover";
+        if (descInput) descInput.value = "";
+        reportModal.classList.remove("hidden");
+        reportModal.classList.add("flex");
+      }
+      return;
+    }
+
     const stBtn = e.target.closest("[data-set-status]");
     if (stBtn) {
       const animeId = stBtn.dataset.animeId;
@@ -1906,51 +2115,87 @@
   });
   document.getElementById("report-close")?.addEventListener("click", closeReportModal);
   document.getElementById("report-cancel")?.addEventListener("click", closeReportModal);
-  document.getElementById("report-submit")?.addEventListener("click", async () => {
-    const category = document.getElementById("report-category")?.value || "missing_anime";
+  document.getElementById("report-submit")?.addEventListener("click", () => {
+    const catSel = document.getElementById("report-category");
+    const category = catSel?.value || "broken_cover";
+    const catLabel = catSel?.options[catSel.selectedIndex]?.text || category;
     const animeTitle = (document.getElementById("report-title")?.value || "").trim();
-    const description = (document.getElementById("report-desc")?.value || "").trim();
-    if (!description) { showToast("請填寫問題或許願說明", false); return; }
+    const rawDesc = (document.getElementById("report-desc")?.value || "").trim();
+    const description = rawDesc || `使用者回報：${catLabel}`;
 
-    if (sbClient && currentUser) {
-      try {
-        await sbClient.from("issue_reports").insert({ user_id: currentUser.id, category, anime_title: animeTitle, description });
-      } catch (e) {}
-    } else {
-      try {
-        const arr = JSON.parse(window.localStorage.getItem(REPORTS_LOCAL_KEY) || "[]");
-        arr.unshift({ category, anime_title: animeTitle, description, created_at: new Date().toISOString() });
-        window.localStorage.setItem(REPORTS_LOCAL_KEY, JSON.stringify(arr.slice(0, 50)));
-      } catch (e) {}
-    }
-    document.getElementById("report-title").value = "";
-    document.getElementById("report-desc").value = "";
-    closeReportModal();
-    showToast("感謝你的回報，已記錄完成！", false);
+    openConfirm(
+      "確認送出回報",
+      `確定要送出這筆回報嗎？\n類型：${catLabel}${animeTitle ? `\n作品：${animeTitle}` : ""}`,
+      async () => {
+        if (sbClient && currentUser) {
+          try {
+            await sbClient.from("issue_reports").insert({ user_id: currentUser.id, category, anime_title: animeTitle, description });
+          } catch (e) {}
+        } else {
+          try {
+            const arr = JSON.parse(window.localStorage.getItem(REPORTS_LOCAL_KEY) || "[]");
+            arr.unshift({ category, anime_title: animeTitle, description, created_at: new Date().toISOString() });
+            window.localStorage.setItem(REPORTS_LOCAL_KEY, JSON.stringify(arr.slice(0, 50)));
+          } catch (e) {}
+        }
+        document.getElementById("report-title").value = "";
+        document.getElementById("report-desc").value = "";
+        closeReportModal();
+        showToast("感謝你的回報，已送出完成！", false);
+      }
+    );
   });
 
   // 雲端帳號 Modal 控制
   const authModal = document.getElementById("auth-modal");
   const closeAuthModal = () => { if (authModal) { authModal.classList.add("hidden"); authModal.classList.remove("flex"); } };
-  document.getElementById("btn-auth-open")?.addEventListener("click", () => {
+  function renderAuthModalContent() {
     const box = document.getElementById("auth-status-box");
     const form = document.getElementById("auth-login-form");
     const logoutBtn = document.getElementById("btn-auth-logout");
+    const syncBtn = document.getElementById("btn-sync-now");
+    if (!box) return;
     if (!isSupabaseConfigured()) {
       box.innerHTML = `目前為 <strong>本機模式</strong>（資料安全儲存在瀏覽器中）。<br>若要啟用跨裝置雲端同步，請於 <code>config.js</code> 填入你的 Supabase URL 與 Anon Key。`;
       form?.classList.add("hidden");
       logoutBtn?.classList.add("hidden");
+      syncBtn?.classList.add("hidden");
     } else if (currentUser) {
-      box.innerHTML = `已連線至 Supabase 雲端同步。<br>帳號類型：<strong>${currentUser.is_anonymous ? "匿名訪客" : escapeHtml(currentUser.email || "已綁定帳號")}</strong><br>User ID：<code>${escapeHtml(currentUser.id)}</code>`;
+      const syncLine = lastSyncInfo.error
+        ? `<span class="text-rose-400">同步異常：${escapeHtml(lastSyncInfo.error)}</span>`
+        : lastSyncInfo.time
+          ? `<span class="text-emerald-400">上次同步：${escapeHtml(lastSyncInfo.time)}（本機 ${Object.keys(store.items || {}).length} 筆）</span>`
+          : `<span class="text-dim">同步狀態：待命</span>`;
+      box.innerHTML = `已連線至 Supabase 雲端同步。<br>帳號類型：<strong>${currentUser.is_anonymous ? "匿名訪客" : escapeHtml(currentUser.email || "已綁定帳號")}</strong><br>User ID：<code>${escapeHtml(currentUser.id)}</code><br>${syncLine}`;
       form?.classList.toggle("hidden", !currentUser.is_anonymous);
       logoutBtn?.classList.toggle("hidden", currentUser.is_anonymous);
+      syncBtn?.classList.toggle("hidden", currentUser.is_anonymous);
     } else {
       box.innerHTML = `已連線至 Supabase 雲端服務。<br>請點擊下方使用 Google 帳號登入以同步跨裝置紀錄。`;
       form?.classList.remove("hidden");
       logoutBtn?.classList.add("hidden");
+      syncBtn?.classList.add("hidden");
     }
+    const nickInput = document.getElementById("auth-nickname-input");
+    if (nickInput) nickInput.value = userNickname;
+  }
+
+  document.getElementById("btn-auth-open")?.addEventListener("click", () => {
+    renderAuthModalContent();
     authModal.classList.remove("hidden");
     authModal.classList.add("flex");
+  });
+  document.getElementById("btn-sync-now")?.addEventListener("click", async () => {
+    const btn = document.getElementById("btn-sync-now");
+    if (btn) { btn.disabled = true; btn.textContent = "同步中..."; }
+    await runFullCloudSync(true);
+    renderAuthModalContent();
+    if (btn) { btn.disabled = false; btn.textContent = "🔄 立即同步"; }
+  });
+  document.getElementById("btn-save-nickname")?.addEventListener("click", async () => {
+    const val = (document.getElementById("auth-nickname-input")?.value || "").trim();
+    await saveUserNickname(val);
+    showToast(val ? `已儲存暱稱「${val}」` : "已清除暱稱", false);
   });
   document.getElementById("auth-close")?.addEventListener("click", closeAuthModal);
   document.getElementById("auth-done")?.addEventListener("click", closeAuthModal);
@@ -2192,7 +2437,79 @@
   document.getElementById("legal-close")?.addEventListener("click", closeLegalModal);
   document.getElementById("legal-done")?.addEventListener("click", closeLegalModal);
 
-  // ==================== v2.1 社群分享海報卡 (1080x1350 PNG) ====================
+  // ==================== v2.2 客製化社群分享海報卡 (1080x1350 PNG) ====================
+  const posterState = {
+    yearScope: "all",
+    theme: "neon",
+    selectedIds: []
+  };
+
+  const POSTER_THEMES = {
+    neon: {
+      bgStops: ["#0b1021", "#141332", "#090d18"],
+      glow1: "rgba(139, 92, 246, 0.28)",
+      glow2: "rgba(244, 63, 94, 0.22)",
+      border: "rgba(167, 139, 250, 0.28)",
+      pillBg: "rgba(139, 92, 246, 0.25)",
+      pillText: "#ddd6fe",
+      title: "#ffffff",
+      sub: "#94a3b8",
+      section: "#cbd5e1",
+      cardBg: "rgba(18, 24, 38, 0.88)",
+      cardBorder: "rgba(139, 92, 246, 0.28)",
+      statBg: "rgba(15, 23, 42, 0.72)",
+      statBorder: "rgba(148, 163, 184, 0.2)",
+      barTrack: "rgba(148, 163, 184, 0.16)",
+      barGrad: ["#f43f5e", "#8b5cf6"],
+      statColors: ["#e2e8f0", "#fb7185", "#a78bfa"],
+      accent: "#a78bfa",
+      footer: "#e2e8f0",
+      divider: "rgba(148, 163, 184, 0.2)"
+    },
+    light: {
+      bgStops: ["#f8fafc", "#eef2ff", "#fdf2f8"],
+      glow1: "rgba(139, 92, 246, 0.12)",
+      glow2: "rgba(244, 63, 94, 0.10)",
+      border: "rgba(99, 102, 241, 0.25)",
+      pillBg: "rgba(124, 58, 237, 0.12)",
+      pillText: "#6d28d9",
+      title: "#0f172a",
+      sub: "#64748b",
+      section: "#334155",
+      cardBg: "rgba(255, 255, 255, 0.92)",
+      cardBorder: "rgba(148, 163, 184, 0.28)",
+      statBg: "rgba(255, 255, 255, 0.9)",
+      statBorder: "rgba(148, 163, 184, 0.25)",
+      barTrack: "rgba(15, 23, 42, 0.08)",
+      barGrad: ["#ec4899", "#6366f1"],
+      statColors: ["#0f172a", "#e11d48", "#7c3aed"],
+      accent: "#7c3aed",
+      footer: "#334155",
+      divider: "rgba(15, 23, 42, 0.12)"
+    },
+    sunset: {
+      bgStops: ["#1a0f1c", "#2d1424", "#170c14"],
+      glow1: "rgba(249, 115, 22, 0.28)",
+      glow2: "rgba(236, 72, 153, 0.22)",
+      border: "rgba(251, 146, 60, 0.32)",
+      pillBg: "rgba(249, 115, 22, 0.24)",
+      pillText: "#fed7aa",
+      title: "#fff7ed",
+      sub: "#fdba74",
+      section: "#fed7aa",
+      cardBg: "rgba(38, 18, 30, 0.88)",
+      cardBorder: "rgba(251, 146, 60, 0.28)",
+      statBg: "rgba(30, 14, 24, 0.78)",
+      statBorder: "rgba(251, 146, 60, 0.22)",
+      barTrack: "rgba(251, 146, 60, 0.16)",
+      barGrad: ["#f97316", "#ec4899"],
+      statColors: ["#fff7ed", "#fb7185", "#fbbf24"],
+      accent: "#fb923c",
+      footer: "#ffedd5",
+      divider: "rgba(251, 146, 60, 0.22)"
+    }
+  };
+
   function drawRoundRect(ctx, x, y, w, h, r) {
     ctx.beginPath();
     ctx.moveTo(x + r, y);
@@ -2203,16 +2520,32 @@
     ctx.closePath();
   }
 
-  function loadCorsImage(url) {
+  function tryLoadImg(src, timeoutMs) {
     return new Promise((resolve) => {
-      if (!url) { resolve(null); return; }
       const img = new Image();
       img.crossOrigin = "anonymous";
-      const timer = setTimeout(() => resolve(null), 4000);
+      const timer = setTimeout(() => resolve(null), timeoutMs || 4500);
       img.onload = () => { clearTimeout(timer); resolve(img); };
       img.onerror = () => { clearTimeout(timer); resolve(null); };
-      img.src = url;
+      img.src = src;
     });
+  }
+
+  async function loadCorsImage(url) {
+    if (!url) return null;
+    // AniList 支援直接 CORS；MyAnimeList / Bangumi 等來源透過公開 CORS 代理 wsrv.nl 載入避免變星星
+    const isAniList = url.includes("anilist.co");
+    if (isAniList) {
+      const direct = await tryLoadImg(url, 4000);
+      if (direct) return direct;
+    }
+    const proxiedUrl = `https://wsrv.nl/?url=${encodeURIComponent(url)}&w=240&output=jpg`;
+    const proxied = await tryLoadImg(proxiedUrl, 5500);
+    if (proxied) return proxied;
+    if (!isAniList) {
+      return await tryLoadImg(url, 3500);
+    }
+    return null;
   }
 
   function truncateCanvasText(ctx, text, maxW) {
@@ -2222,6 +2555,69 @@
     return s + "…";
   }
 
+  function getPosterScopeItems() {
+    const hideR18 = state.aiHideR18;
+    const yScope = posterState.yearScope;
+    return animeList.filter((a) => {
+      if (hideR18 && isR18Anime(a)) return false;
+      if (yScope !== "all" && String(a.year) !== yScope) return false;
+      return true;
+    });
+  }
+
+  function renderPosterPickerPanel() {
+    const panel = document.getElementById("poster-picker-panel");
+    const label = document.getElementById("poster-picker-label");
+    if (!panel || !label) return;
+    const scopeItems = getPosterScopeItems();
+    const likedItems = scopeItems.filter((a) => getStatus(a.id) === "liked");
+
+    // 移除不在目前範圍的已選 ID
+    const validSet = new Set(likedItems.map((a) => a.id));
+    posterState.selectedIds = posterState.selectedIds.filter((id) => validSet.has(id));
+
+    label.textContent =
+      posterState.selectedIds.length > 0
+        ? `自選私心代表作（已自選 ${posterState.selectedIds.length} / 6 部）`
+        : `自選私心代表作（預設自動帶入前 6 部）`;
+
+    if (likedItems.length === 0) {
+      panel.innerHTML = `<div class="text-dim py-1">此年份範圍內尚未標記「喜歡」的作品。</div>`;
+      return;
+    }
+
+    panel.innerHTML = likedItems
+      .map((a) => {
+        const checked = posterState.selectedIds.includes(a.id);
+        return `
+          <label class="flex items-center gap-2 cursor-pointer select-none py-0.5">
+            <input type="checkbox" data-poster-pick="${escapeHtml(a.id)}" ${checked ? "checked" : ""} class="rounded text-violet-600 focus:ring-violet-500" />
+            <span class="truncate text-main">${escapeHtml(getDisplayTitles(a).primary)}</span>
+            <span class="text-[10px] text-dim shrink-0">${escapeHtml(seasonLabel(a.season, true))}</span>
+          </label>
+        `;
+      })
+      .join("");
+
+    panel.querySelectorAll("[data-poster-pick]").forEach((cb) => {
+      cb.addEventListener("change", () => {
+        const id = cb.dataset.posterPick;
+        if (cb.checked) {
+          if (posterState.selectedIds.length >= 6) {
+            cb.checked = false;
+            showToast("海報最多可自選 6 部代表作", false);
+            return;
+          }
+          if (!posterState.selectedIds.includes(id)) posterState.selectedIds.push(id);
+        } else {
+          posterState.selectedIds = posterState.selectedIds.filter((x) => x !== id);
+        }
+        renderPosterPickerPanel();
+        renderSharePoster();
+      });
+    });
+  }
+
   async function renderSharePoster() {
     await ensureAllYearsLoaded();
     const canvas = document.getElementById("share-poster-canvas");
@@ -2229,12 +2625,11 @@
     const ctx = canvas.getContext("2d");
     const W = 1080, H = 1350;
     const hideR18 = state.aiHideR18;
-    const r18Pass = (a) => !(hideR18 && isR18Anime(a));
+    const th = POSTER_THEMES[posterState.theme] || POSTER_THEMES.neon;
 
-    const ratedItems = animeList.filter((a) => getStatus(a.id) !== "unwatched" && r18Pass(a));
-    const likedItems = animeList.filter((a) => getStatus(a.id) === "liked" && r18Pass(a));
-    const dislikedCount = animeList.filter((a) => getStatus(a.id) === "disliked" && r18Pass(a)).length;
-    const likeRate = likedItems.length + dislikedCount > 0 ? Math.round((likedItems.length / (likedItems.length + dislikedCount)) * 100) + "%" : "—";
+    const scopeItems = getPosterScopeItems();
+    const ratedItems = scopeItems.filter((a) => getStatus(a.id) !== "unwatched");
+    const likedItems = scopeItems.filter((a) => getStatus(a.id) === "liked");
 
     const genreMap = {};
     likedItems.forEach((a) => (a.genres || []).forEach((g) => {
@@ -2242,109 +2637,118 @@
       genreMap[g] = (genreMap[g] || 0) + 1;
     }));
     const topGenres = Object.entries(genreMap).sort((a, b) => b[1] - a[1]).slice(0, 5);
-    const featured = likedItems.slice(0, 6);
+    const top1Genre = topGenres[0] ? genreLabel(topGenres[0][0]) : "—";
 
-    // 1. 深色霓虹漸層背景
+    const featured =
+      posterState.selectedIds.length > 0
+        ? posterState.selectedIds.map((id) => animeMap.get(id)).filter(Boolean).slice(0, 6)
+        : likedItems.slice(0, 6);
+
+    // 1. 背景與光暈
     const bg = ctx.createLinearGradient(0, 0, W, H);
-    bg.addColorStop(0, "#0b1021");
-    bg.addColorStop(0.5, "#141332");
-    bg.addColorStop(1, "#090d18");
+    bg.addColorStop(0, th.bgStops[0]);
+    bg.addColorStop(0.5, th.bgStops[1]);
+    bg.addColorStop(1, th.bgStops[2]);
     ctx.fillStyle = bg;
     ctx.fillRect(0, 0, W, H);
 
-    // 裝飾光暈
     const glow1 = ctx.createRadialGradient(180, 180, 20, 180, 180, 420);
-    glow1.addColorStop(0, "rgba(139, 92, 246, 0.28)");
-    glow1.addColorStop(1, "rgba(139, 92, 246, 0)");
+    glow1.addColorStop(0, th.glow1);
+    glow1.addColorStop(1, "rgba(0,0,0,0)");
     ctx.fillStyle = glow1;
     ctx.fillRect(0, 0, W, H);
 
     const glow2 = ctx.createRadialGradient(920, 1120, 20, 920, 1120, 440);
-    glow2.addColorStop(0, "rgba(244, 63, 94, 0.22)");
-    glow2.addColorStop(1, "rgba(244, 63, 94, 0)");
+    glow2.addColorStop(0, th.glow2);
+    glow2.addColorStop(1, "rgba(0,0,0,0)");
     ctx.fillStyle = glow2;
     ctx.fillRect(0, 0, W, H);
 
-    // 邊框
     drawRoundRect(ctx, 36, 36, W - 72, H - 72, 36);
-    ctx.strokeStyle = "rgba(167, 139, 250, 0.28)";
+    ctx.strokeStyle = th.border;
     ctx.lineWidth = 2;
     ctx.stroke();
 
-    // 2. 頂部品牌與標題
+    // 2. 頂部品牌與年份標籤
     drawRoundRect(ctx, 76, 78, 205, 46, 23);
-    ctx.fillStyle = "rgba(139, 92, 246, 0.25)";
+    ctx.fillStyle = th.pillBg;
     ctx.fill();
-    ctx.fillStyle = "#ddd6fe";
+    ctx.fillStyle = th.pillText;
     ctx.font = "700 22px Inter, 'Noto Sans TC', sans-serif";
     ctx.fillText("ANIME LOG.", 112, 109);
 
-    ctx.fillStyle = "#94a3b8";
-    ctx.font = "500 22px Inter, 'Noto Sans TC', sans-serif";
+    const scopeBadge = posterState.yearScope === "all" ? new Date().toISOString().slice(0, 10) : `${posterState.yearScope} 年度回顧`;
+    ctx.fillStyle = th.sub;
+    ctx.font = "600 22px Inter, 'Noto Sans TC', sans-serif";
     ctx.textAlign = "right";
-    ctx.fillText(new Date().toISOString().slice(0, 10), W - 76, 109);
+    ctx.fillText(scopeBadge, W - 76, 109);
     ctx.textAlign = "left";
 
-    const posterHeading = state.lang === "ja" ? "マイアニメ嗜好カード" : state.lang === "en" ? "MY ANIME TASTE CARD" : "我的追番口味圖鑑";
-    ctx.fillStyle = "#ffffff";
-    ctx.font = "800 54px Inter, 'Noto Sans TC', sans-serif";
-    ctx.fillText(posterHeading, 76, 196);
+    const nick = (document.getElementById("poster-nickname-input")?.value || userNickname || "").trim();
+    let posterHeading = "";
+    if (state.lang === "ja") posterHeading = nick ? `${nick}のアニメ嗜好カード` : "マイアニメ嗜好カード";
+    else if (state.lang === "en") posterHeading = nick ? `${nick}'s ANIME TASTE CARD` : "MY ANIME TASTE CARD";
+    else posterHeading = nick ? `${nick} 的動漫口味圖鑑` : "我的動漫口味圖鑑";
 
-    // 3. 三格數據膠囊
+    ctx.fillStyle = th.title;
+    ctx.font = "800 50px Inter, 'Noto Sans TC', sans-serif";
+    ctx.fillText(truncateCanvasText(ctx, posterHeading, W - 152), 76, 196);
+
+    // 3. 上方三格數據（已看總數 / ❤️ 私心喜歡 / 本命類型）
     const statBoxes = [
-      { label: state.lang === "en" ? "RATED" : "已標記", val: `${ratedItems.length}`, color: "#e2e8f0" },
-      { label: state.lang === "en" ? "LIKED" : "❤️ 喜歡", val: `${likedItems.length}`, color: "#fb7185" },
-      { label: state.lang === "en" ? "LIKE RATIO" : "評價喜歡率", val: likeRate, color: "#fbbf24" }
+      { label: state.lang === "en" ? "WATCHED TOTAL" : "已看總數", val: `${ratedItems.length}`, color: th.statColors[0] },
+      { label: state.lang === "en" ? "❤️ LIKED" : "❤️ 私心喜歡", val: `${likedItems.length}`, color: th.statColors[1] },
+      { label: state.lang === "en" ? "TOP GENRE" : "本命類型", val: truncateCanvasText(ctx, top1Genre, 220), color: th.statColors[2] }
     ];
     statBoxes.forEach((sb, idx) => {
       const bx = 76 + idx * 316;
       drawRoundRect(ctx, bx, 234, 296, 112, 22);
-      ctx.fillStyle = "rgba(15, 23, 42, 0.72)";
+      ctx.fillStyle = th.statBg;
       ctx.fill();
-      ctx.strokeStyle = "rgba(148, 163, 184, 0.2)";
+      ctx.strokeStyle = th.statBorder;
       ctx.lineWidth = 1.5;
       ctx.stroke();
 
-      ctx.fillStyle = "#94a3b8";
+      ctx.fillStyle = th.sub;
       ctx.font = "600 20px Inter, 'Noto Sans TC', sans-serif";
       ctx.fillText(sb.label, bx + 24, 272);
 
       ctx.fillStyle = sb.color;
-      ctx.font = "800 42px Inter, 'Noto Sans TC', sans-serif";
+      ctx.font = idx === 2 ? "800 36px Inter, 'Noto Sans TC', sans-serif" : "800 42px Inter, 'Noto Sans TC', sans-serif";
       ctx.fillText(sb.val, bx + 24, 324);
     });
 
     // 4. Top 5 偏好類型橫條
-    ctx.fillStyle = "#cbd5e1";
+    ctx.fillStyle = th.section;
     ctx.font = "700 26px Inter, 'Noto Sans TC', sans-serif";
     ctx.fillText(state.lang === "en" ? "TOP FAVORITE GENRES" : "偏好類型 TOP 5", 76, 404);
 
     if (topGenres.length === 0) {
-      ctx.fillStyle = "#64748b";
+      ctx.fillStyle = th.sub;
       ctx.font = "500 22px Inter, 'Noto Sans TC', sans-serif";
-      ctx.fillText(state.lang === "en" ? "Mark liked anime to unlock your genre DNA!" : "標記幾部「喜歡」的動畫，就會自動生成你的類型 DNA！", 76, 456);
+      ctx.fillText(state.lang === "en" ? "Mark liked anime to unlock your genre DNA!" : "標記幾部「喜歡」的動漫，就會自動生成你的類型 DNA！", 76, 456);
     } else {
       const maxG = topGenres[0][1] || 1;
       topGenres.forEach(([g, c], i) => {
         const gy = 434 + i * 48;
-        ctx.fillStyle = "#f1f5f9";
+        ctx.fillStyle = th.title;
         ctx.font = "600 22px Inter, 'Noto Sans TC', sans-serif";
         ctx.fillText(genreLabel(g), 76, gy + 24);
 
         const barX = 230, barW = 680;
         drawRoundRect(ctx, barX, gy + 6, barW, 22, 11);
-        ctx.fillStyle = "rgba(148, 163, 184, 0.16)";
+        ctx.fillStyle = th.barTrack;
         ctx.fill();
 
         const fillW = Math.max(24, Math.round((c / maxG) * barW));
         const barGrad = ctx.createLinearGradient(barX, 0, barX + fillW, 0);
-        barGrad.addColorStop(0, "#f43f5e");
-        barGrad.addColorStop(1, "#8b5cf6");
+        barGrad.addColorStop(0, th.barGrad[0]);
+        barGrad.addColorStop(1, th.barGrad[1]);
         drawRoundRect(ctx, barX, gy + 6, fillW, 22, 11);
         ctx.fillStyle = barGrad;
         ctx.fill();
 
-        ctx.fillStyle = "#cbd5e1";
+        ctx.fillStyle = th.section;
         ctx.font = "700 22px Inter, 'Noto Sans TC', sans-serif";
         ctx.textAlign = "right";
         ctx.fillText(`${c}`, W - 76, gy + 24);
@@ -2353,7 +2757,7 @@
     }
 
     // 5. 精選喜歡代表作（最多 6 部，2x3 卡片）
-    ctx.fillStyle = "#cbd5e1";
+    ctx.fillStyle = th.section;
     ctx.font = "700 26px Inter, 'Noto Sans TC', sans-serif";
     ctx.fillText(state.lang === "en" ? "FEATURED LIKED ANIME" : "私心推薦代表作", 76, 722);
 
@@ -2361,12 +2765,12 @@
 
     if (featured.length === 0) {
       drawRoundRect(ctx, 76, 752, W - 152, 420, 24);
-      ctx.fillStyle = "rgba(15, 23, 42, 0.55)";
+      ctx.fillStyle = th.statBg;
       ctx.fill();
-      ctx.fillStyle = "#64748b";
+      ctx.fillStyle = th.sub;
       ctx.font = "500 26px Inter, 'Noto Sans TC', sans-serif";
       ctx.textAlign = "center";
-      ctx.fillText(state.lang === "en" ? "No liked anime selected yet" : "尚未標記喜歡的作品", W / 2, 970);
+      ctx.fillText(state.lang === "en" ? "No liked anime selected yet" : "此範圍內尚未標記喜歡的作品", W / 2, 970);
       ctx.textAlign = "left";
     } else {
       featured.forEach((a, idx) => {
@@ -2377,13 +2781,12 @@
         const cw = 452, ch = 132;
 
         drawRoundRect(ctx, cx, cy, cw, ch, 20);
-        ctx.fillStyle = "rgba(18, 24, 38, 0.88)";
+        ctx.fillStyle = th.cardBg;
         ctx.fill();
-        ctx.strokeStyle = "rgba(139, 92, 246, 0.28)";
+        ctx.strokeStyle = th.cardBorder;
         ctx.lineWidth = 1.5;
         ctx.stroke();
 
-        // 封面縮圖或漸層替代圖
         const px = cx + 14, py = cy + 14, pw = 74, ph = 104;
         ctx.save();
         drawRoundRect(ctx, px, py, pw, ph, 12);
@@ -2403,46 +2806,81 @@
         ctx.restore();
 
         const title = getDisplayTitles(a).primary;
-        ctx.fillStyle = "#a78bfa";
+        ctx.fillStyle = th.accent;
         ctx.font = "600 18px Inter, 'Noto Sans TC', sans-serif";
         ctx.fillText(seasonLabel(a.season, true), cx + 104, cy + 40);
 
-        ctx.fillStyle = "#ffffff";
+        ctx.fillStyle = th.title;
         ctx.font = "700 22px Inter, 'Noto Sans TC', sans-serif";
         ctx.fillText(truncateCanvasText(ctx, title, cw - 122), cx + 104, cy + 74);
 
         const gText = (a.genres || []).slice(0, 3).map(genreLabel).join(" · ");
-        ctx.fillStyle = "#94a3b8";
+        ctx.fillStyle = th.sub;
         ctx.font = "500 17px Inter, 'Noto Sans TC', sans-serif";
         ctx.fillText(truncateCanvasText(ctx, gText, cw - 122), cx + 104, cy + 106);
       });
     }
 
-    // 6. 底部品牌浮水印
-    ctx.fillStyle = "rgba(148, 163, 184, 0.2)";
+    // 6. 底部品牌浮水印（完全不出現 R18 Hidden 字樣）
+    ctx.fillStyle = th.divider;
     ctx.fillRect(76, 1224, W - 152, 1.5);
 
-    ctx.fillStyle = "#e2e8f0";
+    ctx.fillStyle = th.footer;
     ctx.font = "700 22px Inter, 'Noto Sans TC', sans-serif";
     ctx.fillText("ANIME LOG.  ·  OEZS STUDIO", 76, 1272);
 
-    ctx.fillStyle = "#94a3b8";
+    ctx.fillStyle = th.sub;
     ctx.font = "500 20px Inter, 'Noto Sans TC', sans-serif";
     ctx.textAlign = "right";
-    ctx.fillText(hideR18 ? "R18 Hidden" : "Full Catalog", W - 76, 1272);
+    ctx.fillText("Watch. Rate. Discover.", W - 76, 1272);
     ctx.textAlign = "left";
-
-    const noteEl = document.getElementById("poster-status-note");
-    if (noteEl) noteEl.textContent = hideR18 ? "已自動隱藏 R18 作品" : "包含全部已標記作品";
   }
 
   const posterModal = document.getElementById("poster-modal");
   const closePosterModal = () => { if (posterModal) { posterModal.classList.add("hidden"); posterModal.classList.remove("flex"); } };
   document.getElementById("btn-generate-poster")?.addEventListener("click", async () => {
+    await ensureAllYearsLoaded();
+    const ySel = document.getElementById("poster-year-scope");
+    if (ySel) {
+      ySel.innerHTML =
+        `<option value="all">全部年份（生涯圖鑑）</option>` +
+        manifestYears.map((y) => `<option value="${y.year}">${y.year} 年度回顧</option>`).join("");
+      ySel.value = posterState.yearScope;
+    }
+    const nickIn = document.getElementById("poster-nickname-input");
+    if (nickIn) nickIn.value = userNickname;
+    const thSel = document.getElementById("poster-theme-select");
+    if (thSel) thSel.value = posterState.theme;
+
+    renderPosterPickerPanel();
     if (posterModal) { posterModal.classList.remove("hidden"); posterModal.classList.add("flex"); }
     await renderSharePoster();
   });
+
   document.getElementById("poster-close")?.addEventListener("click", closePosterModal);
+  document.getElementById("btn-toggle-poster-picker")?.addEventListener("click", () => {
+    document.getElementById("poster-picker-panel")?.classList.toggle("hidden");
+  });
+  document.getElementById("poster-year-scope")?.addEventListener("change", (e) => {
+    posterState.yearScope = e.target.value;
+    posterState.selectedIds = [];
+    renderPosterPickerPanel();
+    renderSharePoster();
+  });
+  document.getElementById("poster-theme-select")?.addEventListener("change", (e) => {
+    posterState.theme = e.target.value;
+    renderSharePoster();
+  });
+  let posterNickTimer = null;
+  document.getElementById("poster-nickname-input")?.addEventListener("input", (e) => {
+    const val = e.target.value;
+    if (posterNickTimer) clearTimeout(posterNickTimer);
+    posterNickTimer = setTimeout(() => {
+      saveUserNickname(val);
+      renderSharePoster();
+    }, 300);
+  });
+
   document.getElementById("btn-download-poster")?.addEventListener("click", () => {
     const canvas = document.getElementById("share-poster-canvas");
     if (!canvas) return;

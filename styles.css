@@ -304,3 +304,16 @@ html.dark .badge-r18 { color: #fda4af; }
               opacity 0.25s ease,
               transform 0.25s ease;
 }
+
+/* 待看 (plan) 狀態卡片與按鈕樣式 */
+.anime-card[data-status="plan"] {
+  border-color: rgba(16, 185, 129, 0.45);
+  background: linear-gradient(180deg, rgba(16, 185, 129, 0.06) 0%, var(--bg-card) 100%);
+}
+
+.status-btn.active-plan {
+  background: rgba(16, 185, 129, 0.2);
+  border-color: #10b981;
+  color: #059669;
+}
+html.dark .status-btn.active-plan { color: #6ee7b7; }

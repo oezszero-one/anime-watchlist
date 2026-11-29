@@ -213,6 +213,7 @@
       <div id="catalog-status-tabs" class="flex flex-wrap items-center gap-1.5">
         <button type="button" data-status="all" data-i18n="statusAll" class="status-filter-tab px-3 py-1.5 rounded-lg text-xs font-medium surface-pill">全部狀態</button>
         <button type="button" data-status="unwatched" data-i18n="statusUnwatched" class="status-filter-tab px-3 py-1.5 rounded-lg text-xs font-medium surface-pill">沒看過</button>
+        <button type="button" data-status="plan" data-i18n="statusPlan" class="status-filter-tab px-3 py-1.5 rounded-lg text-xs font-medium surface-pill">待看</button>
         <button type="button" data-status="watched" data-i18n="statusWatched" class="status-filter-tab px-3 py-1.5 rounded-lg text-xs font-medium surface-pill">看過</button>
         <button type="button" data-status="liked" data-i18n="statusLiked" class="status-filter-tab px-3 py-1.5 rounded-lg text-xs font-medium surface-pill">喜歡</button>
         <button type="button" data-status="disliked" data-i18n="statusDisliked" class="status-filter-tab px-3 py-1.5 rounded-lg text-xs font-medium surface-pill">不喜歡</button>
@@ -492,9 +493,9 @@
       </div>
       <div class="space-y-2.5">
         <select id="report-category" class="w-full px-3 py-2 rounded-xl surface-input text-sm">
+          <option value="broken_cover">封面圖片錯誤／破圖</option>
+          <option value="data_error">標題非台灣譯名／分類或 R18 錯誤</option>
           <option value="missing_anime">缺番許願（想補哪部動畫）</option>
-          <option value="broken_cover">封面破圖／抓錯圖</option>
-          <option value="data_error">片名或分類資料錯誤</option>
           <option value="wish">網站功能建議</option>
         </select>
         <input id="report-title" type="text" placeholder="作品名稱（選填）" class="w-full px-3 py-2 rounded-xl surface-input text-sm" />
@@ -515,14 +516,24 @@
         <button type="button" id="auth-close" class="text-dim hover:text-main text-lg leading-none">✕</button>
       </div>
       <div id="auth-status-box" class="rounded-xl surface-stat p-3.5 text-xs text-sub space-y-1"></div>
+      <div id="auth-nickname-box" class="space-y-1.5">
+        <label for="auth-nickname-input" class="block text-xs font-semibold text-sub">個人暱稱（會顯示在分享海報與公開分享頁）</label>
+        <div class="flex gap-2">
+          <input id="auth-nickname-input" type="text" maxlength="20" placeholder="輸入你的暱稱（例如 OEZS）..." class="flex-1 px-3 py-2 rounded-xl surface-input text-sm focus:outline-none focus:border-violet-500" />
+          <button type="button" id="btn-save-nickname" class="px-3.5 py-2 rounded-xl bg-violet-600 hover:bg-violet-500 text-white text-xs font-semibold transition shrink-0">儲存暱稱</button>
+        </div>
+      </div>
       <div id="auth-login-form" class="space-y-3 hidden">
         <button type="button" id="btn-auth-google" class="w-full py-2.5 px-4 rounded-xl bg-white hover:bg-slate-100 text-slate-900 border border-slate-300 text-sm font-bold transition flex items-center justify-center gap-2 shadow-sm">
           <svg class="w-4 h-4" viewBox="0 0 24 24"><path fill="#4285F4" d="M23.745 12.27c0-.7-.06-1.4-.19-2.07H12v4.51h6.6c-.29 1.52-1.14 2.82-2.4 3.68v3.05h3.88c2.27-2.09 3.665-5.17 3.665-9.17z"/><path fill="#34A853" d="M12 24c3.24 0 5.95-1.08 7.93-2.91l-3.88-3.05c-1.08.72-2.45 1.16-4.05 1.16-3.12 0-5.77-2.11-6.72-4.96H1.29v3.14C3.26 21.3 7.31 24 12 24z"/><path fill="#FBBC05" d="M5.28 14.24c-.24-.72-.38-1.49-.38-2.24s.14-1.52.38-2.24V6.62H1.29C.47 8.24 0 10.06 0 12s.47 3.76 1.29 5.38l3.99-3.14z"/><path fill="#EA4335" d="M12 4.75c1.77 0 3.35.61 4.6 1.8l3.42-3.42C17.95 1.19 15.24 0 12 0 7.31 0 3.26 2.7 1.29 6.62l3.99 3.14c.95-2.85 3.6-4.96 6.72-4.96z"/></svg>
           <span data-i18n="btnGoogleLogin">使用 Google 帳號一鍵登入</span>
         </button>
       </div>
-      <div class="flex justify-between items-center pt-1">
-        <button type="button" id="btn-auth-logout" class="hidden px-3 py-2 rounded-xl bg-rose-500/15 text-rose-400 text-xs font-semibold">登出帳號</button>
+      <div class="flex flex-wrap justify-between items-center gap-2 pt-1">
+        <div class="flex items-center gap-2">
+          <button type="button" id="btn-sync-now" class="hidden px-3 py-2 rounded-xl bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-400 text-xs font-semibold transition">🔄 立即同步</button>
+          <button type="button" id="btn-auth-logout" class="hidden px-3 py-2 rounded-xl bg-rose-500/15 hover:bg-rose-500/25 text-rose-400 text-xs font-semibold transition">登出帳號</button>
+        </div>
         <button type="button" id="auth-done" class="ml-auto px-4 py-2 rounded-xl surface-pill text-xs font-semibold">關閉</button>
       </div>
     </div>
@@ -561,18 +572,41 @@
     </div>
   </div>
 
-  <!-- 社群分享圖 (PNG 海報卡) 預覽彈窗 -->
-  <div id="poster-modal" class="fixed inset-0 z-50 hidden items-center justify-center p-4 bg-black/80 backdrop-blur-sm">
-    <div class="w-full max-w-md rounded-3xl surface-card p-5 shadow-2xl space-y-3.5 max-h-[92vh] flex flex-col">
+  <!-- 社群分享圖 (PNG 海報卡) 客製化與預覽彈窗 -->
+  <div id="poster-modal" class="fixed inset-0 z-50 hidden items-center justify-center p-3 sm:p-4 bg-black/80 backdrop-blur-sm">
+    <div class="w-full max-w-lg rounded-3xl surface-card p-4 sm:p-5 shadow-2xl space-y-3 max-h-[94vh] flex flex-col">
       <div class="flex items-center justify-between">
         <h3 data-i18n="posterModalTitle" class="text-base font-bold text-main">社群分享海報卡 (1080×1350)</h3>
         <button type="button" id="poster-close" class="text-dim hover:text-main text-lg leading-none">✕</button>
       </div>
-      <div class="flex-1 overflow-y-auto flex justify-center bg-slate-950/60 rounded-2xl p-2">
-        <canvas id="share-poster-canvas" width="1080" height="1350" class="w-full max-w-[340px] h-auto rounded-xl shadow-xl"></canvas>
+
+      <!-- 客製化控制列 -->
+      <div class="grid grid-cols-1 sm:grid-cols-3 gap-2 text-xs">
+        <input id="poster-nickname-input" type="text" maxlength="20" placeholder="個人暱稱（選填）" class="px-3 py-2 rounded-xl surface-input focus:outline-none focus:border-violet-500" />
+        <select id="poster-year-scope" aria-label="海報年份範圍" class="px-2.5 py-2 rounded-xl surface-input focus:outline-none focus:border-violet-500"></select>
+        <select id="poster-theme-select" aria-label="海報配色風格" class="px-2.5 py-2 rounded-xl surface-input focus:outline-none focus:border-violet-500">
+          <option value="neon">深紫霓虹</option>
+          <option value="light">極簡淺色</option>
+          <option value="sunset">暖橘日落</option>
+        </select>
       </div>
+
+      <!-- 自選代表作折疊面板 -->
+      <div class="space-y-1.5">
+        <button type="button" id="btn-toggle-poster-picker" class="w-full flex items-center justify-between px-3 py-2 rounded-xl surface-stat text-xs font-semibold text-sub hover:border-violet-500/40 transition">
+          <span id="poster-picker-label">自選私心代表作（預設自動帶入前 6 部）</span>
+          <span class="text-violet-500">展開／收合 ▾</span>
+        </button>
+        <div id="poster-picker-panel" class="hidden max-h-36 overflow-y-auto rounded-xl surface-stat p-2.5 space-y-1.5 text-xs"></div>
+      </div>
+
+      <!-- 海報預覽畫布 -->
+      <div class="flex-1 overflow-y-auto flex justify-center bg-slate-950/60 rounded-2xl p-2 min-h-[220px]">
+        <canvas id="share-poster-canvas" width="1080" height="1350" class="w-full max-w-[320px] h-auto rounded-xl shadow-xl"></canvas>
+      </div>
+
       <div class="flex items-center justify-between gap-2 pt-1">
-        <span id="poster-status-note" class="text-[11px] text-dim">已套用目前隱藏 R18 設定</span>
+        <span id="poster-status-note" class="text-[11px] text-dim">長按或點右側下載 PNG</span>
         <button type="button" id="btn-download-poster" data-i18n="btnDownloadPoster" class="px-4 py-2 rounded-xl bg-violet-600 hover:bg-violet-500 text-white text-xs sm:text-sm font-semibold shadow-lg shadow-violet-600/20">下載 PNG 圖片</button>
       </div>
     </div>
@@ -612,7 +646,7 @@
     </div>
   </div>
 
-  <script src="config.js?v=2.1.1"></script>
-  <script src="app.js?v=2.1.1"></script>
+  <script src="config.js?v=2.3.1"></script>
+  <script src="app.js?v=2.3.1"></script>
 </body>
 </html>
