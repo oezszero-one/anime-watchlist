@@ -1889,9 +1889,17 @@
         if (prof && prof.display_name) ownerName = prof.display_name;
       } catch (e) {}
     }
+    const shareYear = urlParams.get("year") || "all";
+    if (shareYear !== "all") {
+      itemsToShow = itemsToShow.filter((a) => String(a.year) === shareYear);
+    }
+    const yearsArr = manifestYears.map((y) => Number(y.year)).filter(Boolean);
+    const minY = yearsArr.length ? Math.min(...yearsArr) : 2008;
+    const maxY = yearsArr.length ? Math.max(...yearsArr) : 2026;
+    const shareScopeLabel = shareYear === "all" ? `${minY}–${maxY} 全年份` : `${shareYear} 年度`;
     const shareTitleEl = document.getElementById("share-owner-title");
     if (shareTitleEl) shareTitleEl.textContent = `${ownerName} 的動漫清單`;
-    document.getElementById("share-owner-stats").textContent = `共分享 ${itemsToShow.length} 部推薦／看過作品`;
+    document.getElementById("share-owner-stats").textContent = `篩選年度：${shareScopeLabel} · 共分享 ${itemsToShow.length} 部推薦／看過作品`;
     const container = document.getElementById("share-cards");
     container.innerHTML =
       itemsToShow.length === 0
@@ -2316,7 +2324,8 @@
         await syncWatchlistWithCloud();
       } catch (e) {}
     }
-    const shareUrl = `${window.location.origin}${window.location.pathname}?share=${encodeURIComponent(uid)}&hideR18=${r18Flag}`;
+    const yearFlag = encodeURIComponent(state.aiYearScope || "all");
+    const shareUrl = `${window.location.origin}${window.location.pathname}?share=${encodeURIComponent(uid)}&hideR18=${r18Flag}&year=${yearFlag}`;
     copyText(shareUrl, t("copiedShareUrl"));
   });
   document.getElementById("btn-download-ai-txt")?.addEventListener("click", () => { downloadFile("anime-log-ai-prompt.txt", buildAiAndShareData().promptText, "text/plain;charset=utf-8;"); showToast("Downloaded .txt", false); });
@@ -2711,7 +2720,7 @@
     ctx.lineWidth = 2;
     ctx.stroke();
 
-    // 2. 頂部品牌與年份標籤
+    // 2. 頂部品牌、篩選年度標籤與匯出日期
     drawRoundRect(ctx, 76, 78, 205, 46, 23);
     ctx.fillStyle = th.pillBg;
     ctx.fill();
@@ -2719,11 +2728,30 @@
     ctx.font = "700 22px Inter, 'Noto Sans TC', sans-serif";
     ctx.fillText("ANIME LOG.", 112, 109);
 
-    const scopeBadge = posterState.yearScope === "all" ? new Date().toISOString().slice(0, 10) : `${posterState.yearScope} 年度回顧`;
+    const yearsArr = manifestYears.map((y) => Number(y.year)).filter(Boolean);
+    const minY = yearsArr.length ? Math.min(...yearsArr) : 2008;
+    const maxY = yearsArr.length ? Math.max(...yearsArr) : 2026;
+    const yearScopeText =
+      posterState.yearScope === "all"
+        ? (state.lang === "ja" ? `対象：${minY}–${maxY} 全年度` : state.lang === "en" ? `Scope: ${minY}–${maxY} All` : `篩選年度：${minY}–${maxY} 全年份`)
+        : (state.lang === "ja" ? `対象：${posterState.yearScope} 年度` : state.lang === "en" ? `Year: ${posterState.yearScope}` : `篩選年度：${posterState.yearScope} 年度`);
+
+    ctx.font = "700 21px Inter, 'Noto Sans TC', sans-serif";
+    const yearPillW = Math.ceil(ctx.measureText(yearScopeText).width) + 42;
+    drawRoundRect(ctx, 296, 78, yearPillW, 46, 23);
+    ctx.fillStyle = th.statBg;
+    ctx.fill();
+    ctx.strokeStyle = th.border;
+    ctx.lineWidth = 1.5;
+    ctx.stroke();
+    ctx.fillStyle = th.accent;
+    ctx.fillText(yearScopeText, 317, 109);
+
+    const exportDate = new Date().toISOString().slice(0, 10);
     ctx.fillStyle = th.sub;
     ctx.font = "600 22px Inter, 'Noto Sans TC', sans-serif";
     ctx.textAlign = "right";
-    ctx.fillText(scopeBadge, W - 76, 109);
+    ctx.fillText(exportDate, W - 76, 109);
     ctx.textAlign = "left";
 
     const nick = (document.getElementById("poster-nickname-input")?.value || userNickname || "").trim();
