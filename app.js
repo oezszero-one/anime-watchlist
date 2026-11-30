@@ -290,9 +290,10 @@
 
     const loginText = state.lang === "ja" ? "ログイン" : state.lang === "en" ? "Sign In" : "登入";
     const signedText = state.lang === "ja" ? "ログイン済" : state.lang === "en" ? "Signed In" : "已登入";
-    if (currentUser && sbClient) {
+    const isSignedIn = Boolean(currentUser && !currentUser.is_anonymous && sbClient);
+    if (isSignedIn) {
       if (dot) dot.className = "w-2 h-2 rounded-full bg-emerald-400 shrink-0";
-      if (label) label.textContent = currentUser.is_anonymous ? loginText : signedText;
+      if (label) label.textContent = signedText;
     } else if (isSupabaseConfigured()) {
       if (dot) dot.className = "w-2 h-2 rounded-full bg-amber-400 shrink-0";
       if (label) label.textContent = loginText;
@@ -2520,11 +2521,42 @@
     ctx.closePath();
   }
 
+  function loadBlobAsImage(blob) {
+    return new Promise((resolve) => {
+      const objUrl = URL.createObjectURL(blob);
+      const img = new Image();
+      img.onload = () => { URL.revokeObjectURL(objUrl); resolve(img); };
+      img.onerror = () => { URL.revokeObjectURL(objUrl); resolve(null); };
+      img.src = objUrl;
+    });
+  }
+
+  async function tryFetchCorsImage(src, timeoutMs) {
+    const controller = typeof AbortController !== "undefined" ? new AbortController() : null;
+    const timer = setTimeout(() => { if (controller) controller.abort(); }, timeoutMs || 7000);
+    try {
+      const resp = await fetch(src, {
+        mode: "cors",
+        credentials: "omit",
+        cache: "no-store",
+        signal: controller ? controller.signal : undefined
+      });
+      clearTimeout(timer);
+      if (!resp.ok) return null;
+      const blob = await resp.blob();
+      if (!blob || blob.size < 100) return null;
+      return await loadBlobAsImage(blob);
+    } catch (e) {
+      clearTimeout(timer);
+      return null;
+    }
+  }
+
   function tryLoadImg(src, timeoutMs) {
     return new Promise((resolve) => {
       const img = new Image();
       img.crossOrigin = "anonymous";
-      const timer = setTimeout(() => resolve(null), timeoutMs || 4500);
+      const timer = setTimeout(() => resolve(null), timeoutMs || 6500);
       img.onload = () => { clearTimeout(timer); resolve(img); };
       img.onerror = () => { clearTimeout(timer); resolve(null); };
       img.src = src;
@@ -2533,19 +2565,29 @@
 
   async function loadCorsImage(url) {
     if (!url) return null;
-    // AniList 支援直接 CORS；MyAnimeList / Bangumi 等來源透過公開 CORS 代理 wsrv.nl 載入避免變星星
-    const isAniList = url.includes("anilist.co");
-    if (isAniList) {
-      const direct = await tryLoadImg(url, 4000);
-      if (direct) return direct;
-    }
-    const proxiedUrl = `https://wsrv.nl/?url=${encodeURIComponent(url)}&w=240&output=jpg`;
-    const proxied = await tryLoadImg(proxiedUrl, 5500);
-    if (proxied) return proxied;
-    if (!isAniList) {
-      return await tryLoadImg(url, 3500);
-    }
-    return null;
+    const cleanUrl = String(url).trim().replace(/^http:\/\//i, "https://");
+    const stripped = cleanUrl.replace(/^https?:\/\//i, "");
+    const cacheBusted = cleanUrl + (cleanUrl.includes("?") ? "&" : "?") + "_cors=1";
+
+    // 1. 先用 fetch(no-store) 直接以 CORS 模式抓取（徹底避開瀏覽器先前無 CORS 快取污染）
+    const directFetch = await tryFetchCorsImage(cleanUrl, 5000);
+    if (directFetch) return directFetch;
+
+    // 2. 透過 wsrv.nl（去協定標準寫法）與 images.weserv.nl 備援
+    const wsrv1 = `https://wsrv.nl/?url=${encodeURIComponent(stripped)}&w=240&output=jpg`;
+    const p1 = await tryFetchCorsImage(wsrv1, 8000);
+    if (p1) return p1;
+
+    const wsrv2 = `https://images.weserv.nl/?url=${encodeURIComponent(stripped)}&w=240&output=jpg`;
+    const p2 = await tryLoadImg(wsrv2, 7000);
+    if (p2) return p2;
+
+    // 3. 獨立代理備援（針對部分擋 wsrv.nl 的圖床如 Bangumi / MAL）
+    const proxy3 = `https://corsproxy.io/?${encodeURIComponent(cleanUrl)}`;
+    const p3 = await tryFetchCorsImage(proxy3, 7000);
+    if (p3) return p3;
+
+    return await tryLoadImg(cacheBusted, 5000);
   }
 
   function truncateCanvasText(ctx, text, maxW) {
@@ -2628,7 +2670,7 @@
     const th = POSTER_THEMES[posterState.theme] || POSTER_THEMES.neon;
 
     const scopeItems = getPosterScopeItems();
-    const ratedItems = scopeItems.filter((a) => getStatus(a.id) !== "unwatched");
+    const ratedItems = scopeItems.filter((a) => { const st = getStatus(a.id); return st !== "unwatched" && st !== "plan"; });
     const likedItems = scopeItems.filter((a) => getStatus(a.id) === "liked");
 
     const genreMap = {};
@@ -2761,7 +2803,13 @@
     ctx.font = "700 26px Inter, 'Noto Sans TC', sans-serif";
     ctx.fillText(state.lang === "en" ? "FEATURED LIKED ANIME" : "私心推薦代表作", 76, 722);
 
-    const coverImgs = await Promise.all(featured.map((a) => loadCorsImage(CoverArtManager.getUrl(a))));
+    const coverImgs = await Promise.all(featured.map(async (a) => {
+      let u = CoverArtManager.getUrl(a);
+      if (!u && CoverArtManager && typeof CoverArtManager.fetchOne === "function") {
+        u = await CoverArtManager.fetchOne(a).catch(() => "");
+      }
+      return loadCorsImage(u);
+    }));
 
     if (featured.length === 0) {
       drawRoundRect(ctx, 76, 752, W - 152, 420, 24);
